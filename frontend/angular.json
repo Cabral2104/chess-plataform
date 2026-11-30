@@ -61,6 +61,10 @@
         },
         "serve": {
           "builder": "@angular-devkit/build-angular:dev-server",
+          "options": {
+            "proxyConfig": "proxy.conf.json",
+            "allowedHosts": [".ngrok-free.dev", ".ngrok-free.app", ".ngrok.io", ".trycloudflare.com", ".loca.lt"]
+          },
           "configurations": {
             "production": {
               "buildTarget": "chess-frontend:build:production"

@@ -468,15 +468,19 @@ const ECO_OPENINGS: Array<{ moves: string; eco: string; name: string }> = [
                          [class.bg-[#0F0D0B]]="pair.num % 2 === 0">
                       <span class="px-2 py-1 text-slate-500 text-[11px]">{{ pair.num }}.</span>
                       <button type="button" (click)="scrubToMove(pair.whiteIndex)"
-                              class="text-left px-2.5 py-1  hover:bg-[#2A2622] font-semibold"
+                              class="text-left px-2.5 py-1 flex items-center gap-1 hover:bg-[#2A2622] font-semibold"
                               [class.!bg-[#C2A061]]="scrubbedMoveIndex() === pair.whiteIndex"
                               [class.!text-[#0F0D0B]]="scrubbedMoveIndex() === pair.whiteIndex">
+                        <app-chess-piece [pieceKey]="'w' + sanToPieceType(pair.whiteSan)" class="w-3.5 h-3.5 shrink-0"></app-chess-piece>
                         {{ pair.whiteSan }}
                       </button>
                       <button type="button" (click)="scrubToMove(pair.blackIndex)"
-                              class="text-left px-2.5 py-1  hover:bg-[#2A2622] font-semibold"
+                              class="text-left px-2.5 py-1 flex items-center gap-1 hover:bg-[#2A2622] font-semibold"
                               [class.!bg-[#C2A061]]="scrubbedMoveIndex() === pair.blackIndex"
                               [class.!text-[#0F0D0B]]="scrubbedMoveIndex() === pair.blackIndex">
+                        @if (pair.blackSan) {
+                          <app-chess-piece [pieceKey]="'b' + sanToPieceType(pair.blackSan)" class="w-3.5 h-3.5 shrink-0"></app-chess-piece>
+                        }
                         {{ pair.blackSan || '' }}
                       </button>
                     </div>
@@ -684,7 +688,25 @@ const ECO_OPENINGS: Array<{ moves: string; eco: string; name: string }> = [
             </div>
 
             <div class="space-y-2">
-              <a routerLink="/lobby" class="btn btn-primary w-full !py-3.5">Jugar nueva partida</a>
+              @if (isWhitePlayer() || isBlackPlayer()) {
+                <button type="button" (click)="requestRematch()"
+                        class="btn btn-primary w-full !py-3.5"
+                        [disabled]="isRequestingRematch()">
+                  @if (isRequestingRematch()) {
+                    Preparando revancha...
+                  } @else if (rematchWaitingForMe()) {
+                    Aceptar revancha
+                  } @else if (rematchPending()) {
+                    Revancha propuesta · esperando rival
+                  } @else {
+                    Pedir revancha
+                  }
+                </button>
+                @if (rematchError()) {
+                  <p class="text-[11px] text-red-400">{{ rematchError() }}</p>
+                }
+              }
+              <a routerLink="/lobby" class="btn btn-ghost w-full !py-3">Jugar nueva partida</a>
               <div class="grid grid-cols-2 gap-2">
                 <button type="button" (click)="showGameOverModal.set(false)" class="btn btn-ghost !py-2.5 !text-xs">
                   Revisar tablero
@@ -741,6 +763,11 @@ export class GameComponent implements OnInit, OnDestroy {
   showResignModal = signal<boolean>(false);
   showGameOverModal = signal<boolean>(false);
   gameOverPayload = signal<GameOverEventPayload | null>(null);
+
+  rematchPending = signal<boolean>(false);
+  rematchWaitingForMe = signal<boolean>(false);
+  isRequestingRematch = signal<boolean>(false);
+  rematchError = signal<string | null>(null);
 
   zenMode = signal<boolean>(false);
   showEvalBar = signal<boolean>(true);
@@ -978,6 +1005,12 @@ export class GameComponent implements OnInit, OnDestroy {
     return pairs;
   });
 
+  sanToPieceType(san: string): string {
+    if (san.startsWith('O')) return 'K';
+    const first = san[0];
+    return ['N', 'B', 'R', 'Q', 'K'].includes(first) ? first : 'P';
+  }
+
   /** Atajos de teclado de análisis y tablero */
   @HostListener('window:keydown', ['$event'])
   onKeyDown(event: KeyboardEvent): void {
@@ -1002,6 +1035,8 @@ export class GameComponent implements OnInit, OnDestroy {
       this.toggleZenMode();
     }
   }
+
+  private rematchInterval: any = null;
 
   ngOnInit(): void {
     this.route.paramMap.subscribe(params => {
@@ -1033,6 +1068,14 @@ export class GameComponent implements OnInit, OnDestroy {
           });
         }
       }, 2000);
+
+      // Sondeo de revancha (incluye partidas terminadas abiertas desde el historial)
+      this.rematchInterval = setInterval(() => {
+        const g = this.game();
+        if (g && g.game_status === 'completed' && (this.isWhitePlayer() || this.isBlackPlayer())) {
+          this.ngZone.run(() => this.loadRematchStatus());
+        }
+      }, 5000);
     });
   }
 
@@ -1042,6 +1085,9 @@ export class GameComponent implements OnInit, OnDestroy {
     }
     if (this.syncInterval) {
       clearInterval(this.syncInterval);
+    }
+    if (this.rematchInterval) {
+      clearInterval(this.rematchInterval);
     }
     const code = this.gameCode();
     if (code) {
@@ -1229,6 +1275,46 @@ export class GameComponent implements OnInit, OnDestroy {
     }
 
     this.calculateMaterialAdvantage();
+  }
+
+  loadRematchStatus(): void {
+    const g = this.game();
+    if (!g || g.game_status !== 'completed') return;
+
+    this.gameService.getRematchStatus(g.code).subscribe({
+      next: (res) => {
+        this.rematchPending.set(res.pending);
+        this.rematchWaitingForMe.set(res.waiting_for_you);
+      },
+      error: () => {
+        // Silencioso: el sondeo se reintenta en el siguiente ciclo.
+      },
+    });
+  }
+
+  requestRematch(): void {
+    const g = this.game();
+    if (!g || this.isRequestingRematch()) return;
+
+    this.isRequestingRematch.set(true);
+    this.rematchError.set(null);
+
+    this.gameService.requestRematch(g.code).subscribe({
+      next: (res) => {
+        this.isRequestingRematch.set(false);
+        if (res.game?.code) {
+          // El rival ya había propuesto: al aceptar se crea la partida.
+          this.router.navigate(['/game', res.game.code]);
+          return;
+        }
+        this.rematchPending.set(true);
+        this.rematchWaitingForMe.set(false);
+      },
+      error: (err) => {
+        this.isRequestingRematch.set(false);
+        this.rematchError.set(err?.error?.message ?? 'No se pudo proponer la revancha.');
+      },
+    });
   }
 
   handleGameOver(payload: GameOverEventPayload): void {
